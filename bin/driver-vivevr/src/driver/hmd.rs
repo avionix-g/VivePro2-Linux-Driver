@@ -170,8 +170,8 @@ impl IVRDisplayComponent for HmdDisplay {
 				*pfLeft = result.left;
 				*pfRight = result.right;
 				if lens.matrix_needs_inversion()? {
-					*pfTop = result.bottom;
-					*pfBottom = result.top;
+					*pfTop = -result.top;
+					*pfBottom = -result.bottom;
 				} else {
 					*pfTop = result.top;
 					*pfBottom = result.bottom;
@@ -454,6 +454,141 @@ fn fatal(s: String) {
 		}
 		Err(e) => {
 			warn!("fatal error {s} remains unnoticed: {e}")
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use lens_distortion::{DistortOutput, Error, LeftRightTopBottom};
+
+	use super::*;
+
+	/// View tangents (rightward, upward) SteamVR shows at a render UV.
+	/// Raw projection top/bottom are downward tangents; render V points up.
+	fn steamvr_view([left, right, top, bottom]: [f32; 4], [u, v]: [f32; 2]) -> [f32; 2] {
+		[left + u * (right - left), -(bottom + v * (top - bottom))]
+	}
+
+	/// Undistorted lens with an asymmetric frustum, in the lens library's convention:
+	/// V points up on both sides of distortion, and top is an upward tangent.
+	struct Pinhole {
+		/// Optical axis in panel UV.
+		axis: [f32; 2],
+		/// View tangent per panel UV unit.
+		scale: f32,
+		/// Left, right, top, bottom.
+		frustum: [f32; 4],
+	}
+	impl Pinhole {
+		/// View tangents (rightward, upward) at a V-up panel UV.
+		fn view(&self, [u, v]: [f32; 2]) -> [f32; 2] {
+			[
+				(u - self.axis[0]) * self.scale,
+				(v - self.axis[1]) * self.scale,
+			]
+		}
+	}
+	const PINHOLES: [Pinhole; 2] = [
+		Pinhole {
+			axis: [0.584, 0.4975],
+			scale: 2.4,
+			frustum: [-1.65, 0.81, 1.13, -1.11],
+		},
+		Pinhole {
+			axis: [0.425, 0.503],
+			scale: 2.4,
+			frustum: [-0.81, 1.64, 1.11, -1.14],
+		},
+	];
+
+	struct PinholeLens;
+	impl LensClient for PinholeLens {
+		fn project(&self, eye: Eye) -> Result<LeftRightTopBottom, Error> {
+			let [left, right, top, bottom] = PINHOLES[eye as usize].frustum;
+			Ok(LeftRightTopBottom {
+				left,
+				right,
+				top,
+				bottom,
+			})
+		}
+		fn matrix_needs_inversion(&self) -> Result<bool, Error> {
+			Ok(true)
+		}
+		fn distort(&self, eye: Eye, uv: [f32; 2]) -> Result<DistortOutput, Error> {
+			let pinhole = &PINHOLES[eye as usize];
+			let [left, right, top, bottom] = pinhole.frustum;
+			let [x, y] = pinhole.view(uv);
+			let render = [(x - left) / (right - left), (y - bottom) / (top - bottom)];
+			Ok(DistortOutput {
+				red: render,
+				green: render,
+				blue: render,
+			})
+		}
+		fn set_config(&self, _config: serde_json::Value) -> Result<(), Error> {
+			Ok(())
+		}
+	}
+
+	fn display(lens: impl LensClient + 'static) -> HmdDisplay {
+		HmdDisplay {
+			lens: Rc::new(lens),
+			mode: Mode {
+				id: 0,
+				width: 4896,
+				height: 2448,
+				frame_rate: 120.0,
+				extra_photon_vsync: 0.0,
+			},
+		}
+	}
+
+	fn projection(display: &HmdDisplay, eye: EVREye) -> [f32; 4] {
+		let [mut left, mut right, mut top, mut bottom] = [0.0; 4];
+		display.GetProjectionRaw(eye, &mut left, &mut right, &mut top, &mut bottom);
+		[left, right, top, bottom]
+	}
+
+	/// View tangents SteamVR shows at a panel UV.
+	fn shown(display: &HmdDisplay, eye: EVREye, [u, v]: [f32; 2]) -> [f32; 2] {
+		let render = display.ComputeDistortion(eye, u, v).rfGreen;
+		steamvr_view(projection(display, eye), render)
+	}
+
+	const EYES: [EVREye; 2] = [EVREye::Eye_Left, EVREye::Eye_Right];
+
+	#[test]
+	fn panel_shows_lens_view() {
+		let display = display(PinholeLens);
+		for eye in EYES {
+			let pinhole = &PINHOLES[eye as usize];
+			for i in 0..=8 {
+				for j in 0..=8 {
+					let panel = [i as f32 / 8.0, j as f32 / 8.0];
+					let expected = pinhole.view([panel[0], 1.0 - panel[1]]);
+					let actual = shown(&display, eye, panel);
+					let error = (actual[0] - expected[0]).hypot(actual[1] - expected[1]);
+					assert!(
+						error < 1e-5,
+						"{eye:?} panel {panel:?}: shown {actual:?}, lens {expected:?}"
+					);
+				}
+			}
+		}
+	}
+
+	#[test]
+	fn stub_is_upright() {
+		let display = display(StubClient);
+		for eye in EYES {
+			let [_, top] = shown(&display, eye, [0.5, 0.0]);
+			let [_, bottom] = shown(&display, eye, [0.5, 1.0]);
+			assert!(
+				top > 0.0 && bottom < 0.0,
+				"{eye:?}: panel top row looks at {top}, bottom row at {bottom}"
+			);
 		}
 	}
 }

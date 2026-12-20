@@ -56,6 +56,7 @@ pub enum Eye {
 
 pub trait LensClient {
 	fn project(&self, eye: Eye) -> Result<LeftRightTopBottom>;
+	/// Whether distortion input V and projection top/bottom point up, opposite to SteamVR.
 	fn matrix_needs_inversion(&self) -> Result<bool>;
 	fn distort(&self, eye: Eye, uv: [f32; 2]) -> Result<DistortOutput>;
 	fn set_config(&self, config: Value) -> Result<()>;
@@ -246,14 +247,14 @@ impl LensClient for StubClient {
 			Eye::Left => LeftRightTopBottom {
 				left: -1.667393,
 				right: 0.821432,
-				top: -1.116938,
-				bottom: 1.122846,
+				top: 1.116938,
+				bottom: -1.122846,
 			},
 			Eye::Right => LeftRightTopBottom {
 				left: -0.822435,
 				right: 1.635135,
-				top: -1.138235,
-				bottom: 1.107449,
+				top: 1.138235,
+				bottom: -1.107449,
 			},
 		})
 	}

@@ -741,6 +741,7 @@ dependencies = [
  "once_cell",
  "openvr",
  "real_c_string",
+ "serde_json",
  "thiserror 1.0.69",
  "tokio",
  "tracing",
