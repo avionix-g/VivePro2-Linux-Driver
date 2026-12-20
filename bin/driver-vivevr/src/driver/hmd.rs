@@ -55,7 +55,7 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsMultipleFramerates_Bool,
-				PropertyValue::Bool(true),
+				PropertyValue::Bool(false),
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_SecondsFromVsyncToPhotons_Float,
@@ -78,17 +78,14 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 				ETrackedDeviceProperty::Prop_UserHeadToEyeDepthMeters_Float,
 				PropertyValue::Float(0.015),
 			),
+			// The mode is set over HID before SteamVR starts; it cannot change at runtime.
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplayAvailableFrameRates_Float_Array,
-				PropertyValue::FloatArray(if mode.frame_rate == 90.0 {
-					vec![90.0, 120.0]
-				} else {
-					vec![120.0, 90.0]
-				}),
+				PropertyValue::FloatArray(vec![mode.frame_rate]),
 			),
 			Property::new(
 				ETrackedDeviceProperty::Prop_DisplaySupportsRuntimeFramerateChange_Bool,
-				PropertyValue::Bool(true),
+				PropertyValue::Bool(false),
 			),
 		],
 	);
