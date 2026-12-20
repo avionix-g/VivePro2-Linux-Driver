@@ -34,6 +34,7 @@ use crate::openvr::{
 const HMD_RESOLUTION: Setting<i32> = setting!("vivepro2", "resolution");
 const BRIGHTNESS: Setting<i32> = setting!("vivepro2", "brightness");
 const NOISE_CANCEL: Setting<bool> = setting!("vivepro2", "noiseCancel");
+const FLIP_LENS_OUTPUT: Setting<bool> = setting!("vivepro2", "flipLensOutput");
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -93,10 +94,22 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 	);
 }
 
+/// Where the vertical axis is flipped between SteamVR's panel/render UV convention and
+/// the lens library's. Both yield an upright image; they differ in whether the per-eye
+/// vertical lens calibration is mirrored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LensFlip {
+	/// Flip panel V before distortion; swap projection top/bottom.
+	Input,
+	/// Flip distorted V after distortion; negate projection top/bottom.
+	Output,
+}
+
 #[impl_vtables(IVRDisplayComponent)]
 struct HmdDisplay {
 	lens: Rc<dyn LensClient>,
 	mode: Mode,
+	flip: LensFlip,
 }
 
 impl IVRDisplayComponent for HmdDisplay {
@@ -166,16 +179,16 @@ impl IVRDisplayComponent for HmdDisplay {
 	) {
 		let project = |lens: &dyn LensClient| -> Result<()> {
 			let result = lens.project(map_eye(eEye))?;
+			let (top, bottom) = match (lens.matrix_needs_inversion()?, self.flip) {
+				(false, _) => (result.top, result.bottom),
+				(true, LensFlip::Input) => (result.bottom, result.top),
+				(true, LensFlip::Output) => (-result.top, -result.bottom),
+			};
 			unsafe {
 				*pfLeft = result.left;
 				*pfRight = result.right;
-				if lens.matrix_needs_inversion()? {
-					*pfTop = result.bottom;
-					*pfBottom = result.top;
-				} else {
-					*pfTop = result.top;
-					*pfBottom = result.bottom;
-				}
+				*pfTop = top;
+				*pfBottom = bottom;
 			}
 			Ok(())
 		};
@@ -189,7 +202,15 @@ impl IVRDisplayComponent for HmdDisplay {
 	fn ComputeDistortion(&self, eEye: EVREye, fU: f32, fV: f32) -> DistortionCoordinates_t {
 		let distort = |lens: &dyn LensClient| -> Result<DistortionCoordinates_t> {
 			let inverse = lens.matrix_needs_inversion()?;
-			let result = lens.distort(map_eye(eEye), [fU, if inverse { 1.0 - fV } else { fV }])?;
+			let flip_input = inverse && self.flip == LensFlip::Input;
+			let flip_output = inverse && self.flip == LensFlip::Output;
+			let mut result =
+				lens.distort(map_eye(eEye), [fU, if flip_input { 1.0 - fV } else { fV }])?;
+			if flip_output {
+				for c in [&mut result.red, &mut result.green, &mut result.blue] {
+					c[1] = 1.0 - c[1];
+				}
+			}
 			Ok(DistortionCoordinates_t {
 				rfRed: result.red,
 				rfGreen: result.green,
@@ -418,6 +439,17 @@ pub fn prepare_hmd() -> Result<()> {
 		vive.set_brightness(brightness as u8)?;
 	}
 
+	let flip = {
+		let output = FLIP_LENS_OUTPUT.get();
+		FLIP_LENS_OUTPUT.set(output);
+		if output {
+			LensFlip::Output
+		} else {
+			LensFlip::Input
+		}
+	};
+	info!("lens vertical flip: {flip:?}");
+
 	let vive_config = vive.read_config()?;
 
 	let lens = LensLibrary::new()
@@ -431,7 +463,7 @@ pub fn prepare_hmd() -> Result<()> {
 			Rc::new(StubClient)
 		});
 
-	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode })));
+	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode, flip })));
 	let display = VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display))
 		as *mut c_void;
 	PREPARED_HMD
