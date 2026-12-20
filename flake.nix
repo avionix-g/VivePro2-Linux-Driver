@@ -102,6 +102,69 @@
                 patchPhase = "true";
                 fixupPhase = "true";
               };
+            diag =
+              with pkgs;
+              let
+                python = python3.withPackages (p: [
+                  p.numpy
+                  p.pillow
+                  p.scipy
+                ]);
+                # vrclient.so from the SteamVR runtime dlopens these.
+                vrclientLibs = "${
+                  lib.makeLibraryPath [
+                    libglvnd
+                    util-linuxMinimal
+                  ]
+                }:/run/opengl-driver/lib";
+              in
+              stdenv.mkDerivation {
+                inherit version;
+                pname = "vivepro2-diag";
+                src = ./diag;
+                nativeBuildInputs = [
+                  makeWrapper
+                  python
+                ];
+                buildInputs = [ openvr ];
+                buildPhase = ''
+                  for t in vrdump vsync overlay; do
+                    $CXX -O2 -std=c++17 -o $t $t.cpp -lopenvr_api
+                  done
+                  python3 patterns.py patterns
+                '';
+                installPhase = ''
+                  mkdir -p $out/bin $out/libexec $out/share
+                  cp vrdump vsync overlay *.py $out/libexec/
+                  cp -r patterns $out/share/
+                  for t in vrdump vsync; do
+                    makeWrapper $out/libexec/$t $out/bin/vp2-$t --prefix LD_LIBRARY_PATH : ${vrclientLibs}
+                  done
+                  # SteamVR's container can't read the Nix store; serve patterns from the user's cache.
+                  makeWrapper ${writeShellScript "vp2-overlay" ''
+                    set -eu
+                    dir=''${XDG_CACHE_HOME:-$HOME/.cache}/vivepro2-diag
+                    mkdir -p "$dir"
+                    install -m644 "$PATTERNS/''${1:?usage: vp2-overlay maddox-r|maddox-l|target|probe}.png" "$dir/"
+                    exec "$OVERLAY" "$dir/$1.png" 10
+                  ''} $out/bin/vp2-overlay \
+                    --set PATTERNS $out/share/patterns --set OVERLAY $out/libexec/overlay \
+                    --prefix LD_LIBRARY_PATH : ${vrclientLibs}
+                  makeWrapper ${python}/bin/python3 $out/bin/vp2-measure --add-flags "-E $out/libexec/measure.py"
+                  install -m755 capture.sh $out/libexec/capture.sh
+                  makeWrapper $out/libexec/capture.sh $out/bin/vp2-capture --prefix PATH : ${
+                    lib.makeBinPath [
+                      drm_info
+                      jq
+                      ffmpeg-full
+                      coreutils
+                      gnugrep
+                      gnused
+                    ]
+                  }
+                '';
+              };
+
             driver-vivevr-release-tar-zstd =
               with pkgs;
               stdenv.mkDerivation {
