@@ -35,6 +35,7 @@ const HMD_RESOLUTION: Setting<i32> = setting!("vivepro2", "resolution");
 const BRIGHTNESS: Setting<i32> = setting!("vivepro2", "brightness");
 const NOISE_CANCEL: Setting<bool> = setting!("vivepro2", "noiseCancel");
 const FLIP_LENS_OUTPUT: Setting<bool> = setting!("vivepro2", "flipLensOutput");
+const NEGATE_PROJECTION: Setting<bool> = setting!("vivepro2", "negateProjection");
 
 const STATUS_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -91,15 +92,23 @@ fn set_hmd_properties(container: PropertyContainerHandle_t, mode: Mode) {
 	);
 }
 
-/// Where the vertical axis is flipped between SteamVR's panel/render UV convention and
-/// the lens library's. Both yield an upright image; they differ in whether the per-eye
-/// vertical lens calibration is mirrored.
+/// Where distortion flips V between SteamVR's UV convention and the lens library's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LensFlip {
-	/// Flip panel V before distortion; swap projection top/bottom.
+	/// Flip panel V before distortion.
 	Input,
-	/// Flip distorted V after distortion; negate projection top/bottom.
+	/// Flip render V after distortion.
 	Output,
+}
+
+/// How the lens library's vertical projection tangents become SteamVR's.
+/// Only the combinations (Input, Negate) and (Output, Swap) agree with each other on which way is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ProjectionFlip {
+	/// Swap top and bottom.
+	Swap,
+	/// Negate top and bottom.
+	Negate,
 }
 
 #[impl_vtables(IVRDisplayComponent)]
@@ -107,6 +116,7 @@ struct HmdDisplay {
 	lens: Rc<dyn LensClient>,
 	mode: Mode,
 	flip: LensFlip,
+	projection: ProjectionFlip,
 }
 
 impl IVRDisplayComponent for HmdDisplay {
@@ -176,10 +186,10 @@ impl IVRDisplayComponent for HmdDisplay {
 	) {
 		let project = |lens: &dyn LensClient| -> Result<()> {
 			let result = lens.project(map_eye(eEye))?;
-			let (top, bottom) = match (lens.matrix_needs_inversion()?, self.flip) {
+			let (top, bottom) = match (lens.matrix_needs_inversion()?, self.projection) {
 				(false, _) => (result.top, result.bottom),
-				(true, LensFlip::Input) => (result.bottom, result.top),
-				(true, LensFlip::Output) => (-result.top, -result.bottom),
+				(true, ProjectionFlip::Swap) => (result.bottom, result.top),
+				(true, ProjectionFlip::Negate) => (-result.top, -result.bottom),
 			};
 			unsafe {
 				*pfLeft = result.left;
@@ -445,7 +455,16 @@ pub fn prepare_hmd() -> Result<()> {
 			LensFlip::Input
 		}
 	};
-	info!("lens vertical flip: {flip:?}");
+	let projection = {
+		let negate = NEGATE_PROJECTION.get();
+		NEGATE_PROJECTION.set(negate);
+		if negate {
+			ProjectionFlip::Negate
+		} else {
+			ProjectionFlip::Swap
+		}
+	};
+	info!("lens vertical flip: {flip:?}, projection: {projection:?}");
 
 	let vive_config = vive.read_config()?;
 
@@ -460,7 +479,12 @@ pub fn prepare_hmd() -> Result<()> {
 			Rc::new(StubClient)
 		});
 
-	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay { lens, mode, flip })));
+	let display = Box::leak(Box::new(WithVtables::new(HmdDisplay {
+		lens,
+		mode,
+		flip,
+		projection,
+	})));
 	let display = VtableRef::into_raw_mut(HasVtable::<IVRDisplayComponentVtable>::get_mut(display))
 		as *mut c_void;
 	PREPARED_HMD
