@@ -316,6 +316,10 @@ impl ViveDevice {
 			.to_string())
 	}
 	pub fn read_config(&self) -> Result<ViveConfig> {
+		serde_json::from_str(&self.read_config_json()?).map_err(|_| Error::ConfigReadFailed)
+	}
+	/// The HMD's factory configuration, as JSON.
+	pub fn read_config_json(&self) -> Result<String> {
 		let mut buf = [0u8; 62];
 		// Request size
 		let total_len = {
@@ -348,10 +352,8 @@ impl ViveDevice {
 		}
 
 		// First 128 bytes - something i can't decipher + sha256 hash (why?)
-		let string = std::str::from_utf8(&out[128..])
-			.map_err(|_| Error::ProtocolError("config is not utf-8"))?;
-
-		serde_json::from_str(string).map_err(|_| Error::ConfigReadFailed)
+		String::from_utf8(out[128..].to_vec())
+			.map_err(|_| Error::ProtocolError("config is not utf-8"))
 	}
 	/// Always returns at least one mode
 	pub fn query_modes(&self) -> Vec<Mode> {
